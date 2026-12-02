@@ -31,11 +31,13 @@ declare const EdgeRuntime: { waitUntil(promise: Promise<unknown>): void };
 const MODEL = "gemini-3.8-flash";
 const THINKING_LEVEL = "medium";
 const MAX_TURNS = 10;
-// Supabase stops a Free-plan worker at 150s of wall clock, mid-run and with no chance to record
-// why, which left runs stuck at 'running' and the month unpublished (Nov 2026). So each run keeps
-// to a budget: past WRAP_UP_MS the agent may only hand in, and a turn still going at DEADLINE_MS
-// is cut off so the run is saved as failed while there's still time to save it.
-const WRAP_UP_MS = 95_000;
+// Supabase stops a Free-plan worker 150s after it boots (WallClockTime), mid-run and with no
+// chance to record why, which left runs stuck at 'running' and the month unpublished (Nov 2026).
+// One worker can serve several runs, so the budget counts from the worker's boot, not the run's
+// start: past WRAP_UP_MS the agent may only hand in, and at DEADLINE_MS the run is saved as
+// failed while there's still time to save it.
+const BOOTED_AT = Date.now();
+const WRAP_UP_MS = 85_000;
 const DEADLINE_MS = 140_000;
 const SECRET = Deno.env.get("INSIGHTS_SECRET");
 
@@ -156,7 +158,6 @@ async function publish(month: string) {
 
 /** Record a bro's run, let the agent work, then save its insights (or the failure). */
 async function run(broId: string, month: string) {
-  const startedAt = Date.now();
   const { data: row, error } = await supabase
     .from("insight_runs")
     .insert({
@@ -170,7 +171,9 @@ async function run(broId: string, month: string) {
   if (error) throw error;
 
   try {
-    const { result: insights, usage, trace } = await agent(await broJob(broId, month), startedAt);
+    const { result: insights, usage, trace } = await withDeadline(
+      agent(await broJob(broId, month), `bro ${broId}`),
+    );
     const saved = await supabase.from("insights").insert(
       insights.map((insight, i) => ({
         run_id: row.id,
@@ -196,7 +199,6 @@ async function run(broId: string, month: string) {
 
 /** Record a new coffee's run; the row holds its one insight once the agent hands it in. */
 async function runRoast(roastId: string, month: string) {
-  const startedAt = Date.now();
   const { data: row, error } = await supabase
     .from("roast_insights")
     .insert({
@@ -211,9 +213,8 @@ async function runRoast(roastId: string, month: string) {
 
   const finished_at = () => new Date().toISOString();
   try {
-    const { result: insight, usage, trace } = await agent(
-      await roastJob(roastId, month),
-      startedAt,
+    const { result: insight, usage, trace } = await withDeadline(
+      agent(await roastJob(roastId, month), `roast ${roastId}`),
     );
     const saved = await supabase
       .from("roast_insights")
@@ -251,12 +252,26 @@ type FunctionResult = {
 };
 
 /**
- * The agent loop: snapshot in, tools until it hands in a valid submission. `startedAt` is when the
- * worker began this run, so the time budget counts the snapshot and the run row too.
+ * Rejects at the worker's deadline whatever the run is waiting on, so the caller can save it as
+ * failed before the worker is stopped. It covers every await in the run, not just Gemini's.
  */
-async function agent<T>(job: Job<T>, startedAt = Date.now()) {
+function withDeadline<T>(work: Promise<T>): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const deadline = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(outOfTime()), Math.max(BOOTED_AT + DEADLINE_MS - Date.now(), 0));
+  });
+  return Promise.race([work, deadline]).finally(() => clearTimeout(timer));
+}
+
+/** Seconds since the worker booted, for the budget and the logs. */
+function workerSecs() {
+  return Math.round((Date.now() - BOOTED_AT) / 1000);
+}
+
+/** The agent loop: snapshot in, tools until it hands in a valid submission. */
+async function agent<T>(job: Job<T>, label = "dry run") {
   const started = Date.now();
-  const deadline = startedAt + DEADLINE_MS;
+  const deadline = BOOTED_AT + DEADLINE_MS;
   const usage = {
     input_tokens: 0,
     output_tokens: 0,
@@ -274,10 +289,11 @@ async function agent<T>(job: Job<T>, startedAt = Date.now()) {
   let input: string | FunctionResult[] = job.snapshot;
 
   for (let turn = 1; turn <= MAX_TURNS; turn++) {
-    const elapsed = Date.now() - startedAt;
+    const elapsed = Date.now() - BOOTED_AT;
     if (elapsed >= DEADLINE_MS) throw outOfTime();
     // Out of research time: only the submit tool is offered, with a note to hand in now
     const wrapUp = elapsed >= WRAP_UP_MS;
+    console.log(`insights ${label}: turn ${turn} at ${workerSecs()}s${wrapUp ? " (wrap-up)" : ""}`);
     if (wrapUp) {
       if (!trace.some((t) => t.tool === "time_up")) trace.push({ tool: "time_up", input: elapsed });
       input = timeUp(job, input);
@@ -355,7 +371,7 @@ function outOfTime() {
 
 /**
  * One Gemini Interactions API call. The job's system prompt and tools are sent every turn, or
- * only its submit tool when wrapping up. The call is cut off at the run's deadline.
+ * only its submit tool (with less thinking) when wrapping up. The call is cut off at the deadline.
  */
 async function interact(
   job: Job<unknown>,
@@ -367,6 +383,8 @@ async function interact(
   const tools = onlySubmit
     ? job.tools.filter((tool) => (tool as { name?: string }).name === job.submit)
     : job.tools;
+  const abort = new AbortController();
+  const timer = setTimeout(() => abort.abort(outOfTime()), Math.max(deadline - Date.now(), 0));
   try {
     const res = await fetch("https://generativelanguage.googleapis.com/v1beta/interactions", {
       method: "POST",
@@ -380,15 +398,14 @@ async function interact(
         tools,
         input,
         previous_interaction_id: previous,
-        generation_config: { thinking_level: THINKING_LEVEL },
+        generation_config: { thinking_level: onlySubmit ? "low" : THINKING_LEVEL },
       }),
-      signal: AbortSignal.timeout(Math.max(deadline - Date.now(), 0)),
+      signal: abort.signal,
     });
     if (!res.ok) throw new Error(`Gemini ${res.status}: ${await res.text()}`);
     return (await res.json()) as Interaction;
-  } catch (e) {
-    if (e instanceof DOMException && e.name === "TimeoutError") throw outOfTime();
-    throw e;
+  } finally {
+    clearTimeout(timer);
   }
 }
 

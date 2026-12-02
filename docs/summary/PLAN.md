@@ -25,7 +25,7 @@ The spec mentions "activity during the week" in one place; this plan treats ever
 | B3 | One insight per new coffee: an agent pass with Google Search, saved per roast and month | ✅ Done | [phase-b3.md](phase-b3.md) |
 | B4 | Tabs and rename: "Brewsletter", with Showcase · Stats · Insights tabs | ✅ Done | [phase-b4.md](phase-b4.md) |
 | S4 | Monthly trigger and push: cron on the 1st runs `insights` and `showcase`, then a notification that opens the Brewsletter | 🔨 Built — awaiting review | [phase-s4.md](phase-s4.md) |
-| Fix | Insights time budget: runs wrap up at 95s and fail cleanly at 140s, inside the 150s worker limit (Nov 2026 runs were killed mid-run) | 🔨 Built — awaiting review | [fix-time-budget.md](fix-time-budget.md) |
+| Fix | Insights time budget: runs wrap up at 85s and fail cleanly at 140s after worker boot, inside the 150s limit (Nov 2026 runs were killed mid-run) | 🔨 Built — awaiting review | [fix-time-budget.md](fix-time-budget.md) |
 
 Each phase is planned in `docs/summary/` before it's built, and ends with a checkpoint review.
 
