@@ -1,6 +1,6 @@
 # Fix — insights time budget
 
-**Status:** 🔨 Built — awaiting review
+**Status:** ✅ Done — November 2026 published after Henry's rerun
 
 ## What happened (November 2026 Brewsletter)
 The cron fired at 14:00 UTC on Dec 1 and the showcase and 11 of 12 coffee insights succeeded. Three bro runs and one coffee run stayed at `running` for hours, so `publish_report` never published the month and no push went out.
