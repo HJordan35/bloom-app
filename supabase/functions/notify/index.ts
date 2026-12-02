@@ -122,9 +122,10 @@ const MESSAGES: Record<string, (r: Row, actor: string) => Promise<Message | null
     const all = r.mention_all as unknown as boolean;
     if (!all && mentions.length === 0) return null;
     const sender = actor || "Bloom";
+    const text = String(r.body ?? "");
     return {
       title: all ? `${sender}, to everyone` : `${sender} mentioned you`,
-      body: clip(String(r.body ?? ""), 80),
+      body: clip(r.kind === "bloom" ? plainMarkdown(text) : text, 80),
       url: "/inbox",
       ttl: 86400,
       to: all ? undefined : mentions,
@@ -158,6 +159,16 @@ async function roastWithRoaster(roastId: string) {
 /** The parts that are present, joined with " · ". */
 function join(...parts: (string | number | null | undefined)[]) {
   return parts.filter((p) => p != null && p !== "").join(" · ");
+}
+
+/** A Bloom post's light markdown as plain text (same as plainBloom in the app). */
+function plainMarkdown(text: string) {
+  return text
+    .split("\n")
+    .map((line) => line.trim().replace(/^#{1,3}\s+/, "").replace(/^[-—•]\s+/, "— "))
+    .join("\n")
+    .replace(/\*\*([^*]+)\*\*/g, "$1")
+    .replace(/[*_]([^*_]+)[*_]/g, "$1");
 }
 
 function clip(text: string, max: number) {

@@ -20,6 +20,7 @@ Style stays noir and minimal. Links are subtle, photos are small thumbnails you 
 | M3 | Reactions and mention push | ✅ Done (9391cbf) | [phase-m3.md](phase-m3.md) |
 | M4 | Photos and recipe or brew sharing | ✅ Done (4d7758a) | [phase-m4.md](phase-m4.md) |
 | M5 | Bloom posts and the usage check | ✅ Done | [phase-m5.md](phase-m5.md) |
+| M6 | Bloom post styling: UI-font body, light markdown | 🔨 Built — awaiting review | [phase-m6.md](phase-m6.md) |
 
 ## Decisions
 - **Route `/inbox`**, with the tab in the URL (`/inbox?tab=notifications`).
@@ -203,14 +204,39 @@ These assume 5 bros. Supabase limits should be checked against the current prici
 Bloom's own posts are rows with `kind = 'bloom'` and no `bro_id`. Bros can't post them (RLS), so post from the SQL editor, which runs as admin. A future insights agent does the same with the service-role key.
 - **`label`** is the eyebrow: `'What''s new'`, `'Insight'`, or null for just "BLOOM".
 - **`mention_all = true`** pushes every bro ("Bloom, to everyone"). Leave it off for a quiet post that only lights the dot.
+- **`body` takes light markdown**, rendered only for Bloom posts (bro messages stay plain). The push shows it as plain text, so start with the hook.
+
+  | Write | Shows as |
+  |---|---|
+  | `## Headline` (or `#`) | The post's headline, in the display serif |
+  | `### Label` | A small mono-caps label, like a section heading |
+  | `- item` (or `—`, `•`) | A list with brass dashes |
+  | `**bold**`, `*italic*` or `_italic_` | Bold, or muted italic |
+  | A blank line | A new paragraph |
+
+  @mentions and links work everywhere, bold and lists included.
 
 ```sql
--- The welcome note
+-- The welcome note. $$…$$ keeps the line breaks and spares the apostrophes.
 insert into messages (kind, label, body, mention_all)
 values (
   'bloom',
   'What''s new',
-  'Messages are here: one board for every bro. @mention a bro or @everyone, share a recipe or a photo, and long-press a message to react. The old Bros Board lives under Notifications, and Bros now opens on your profile.',
+  $$## Bloom has a group chat now.
+Try to act normal.
+
+**Messages is live:** one board, every bro, and no more texts that start with *"anyone up for a pour?"*
+
+- **@mention** a bro and they get a push. Use this power wisely. Or don't.
+- **@everyone** is for emergencies. A new bag counts.
+- **Share a recipe** so the rest of us can admire your grind setting.
+- **Post a photo** of your pour. We'll be the judge of that.
+- **Long-press** any message to react. ☕ 🔥 😮
+
+### Also moving house
+The Bros Board now lives under **Notifications**, and **Bros** opens on your own profile. Admire yourself responsibly.
+
+The board is open. Say something about coffee. *We can see you lurking.*$$,
   true
 );
 ```

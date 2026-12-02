@@ -10,6 +10,7 @@ import { Sheet } from "../../components/Sheet";
 import { useCurrentBro } from "../../lib/auth";
 import { broLabel } from "../../lib/bros";
 import { colors, fonts, space } from "../../theme/tokens.stylex";
+import { plainBloom } from "./BloomMarkdown";
 
 type Props = {
   message: Message;
@@ -62,7 +63,11 @@ export function MessageActions({ message, bros, onReact, onEdit, onClose }: Prop
 
   return (
     <Sheet title="Message" onClose={onClose}>
-      {message.body && <p {...stylex.props(styles.quote)}>{message.body}</p>}
+      {message.body && (
+        <p {...stylex.props(styles.quote)}>
+          {message.kind === "bloom" ? plainBloom(message.body) : message.body}
+        </p>
+      )}
 
       <div {...stylex.props(styles.reactionsBlock)}>
         <div {...stylex.props(styles.reactions)}>

@@ -7,8 +7,8 @@ import { Lightbox } from "../../components/Lightbox";
 import { clockTime } from "../../lib/format";
 import { useLongPress } from "../../lib/useLongPress";
 import { colors, fonts, radius, space } from "../../theme/tokens.stylex";
+import { BloomMarkdown } from "./BloomMarkdown";
 import { ReactionPills } from "./MessageBubble";
-import { MessageText } from "./mentions";
 
 type Props = {
   message: Message;
@@ -20,7 +20,7 @@ type Props = {
 
 /**
  * Bloom's own post (release notes, insights): a note between hairlines rather than a bubble,
- * with a brass eyebrow and the body in the display serif.
+ * with a brass eyebrow and a body laid out from light markdown.
  */
 export function BloomPost({ message, bros, meId, onActions, onReact }: Props) {
   const press = useLongPress(onActions);
@@ -35,11 +35,7 @@ export function BloomPost({ message, bros, meId, onActions, onReact }: Props) {
           <span {...stylex.props(styles.eyebrow)}>{eyebrow}</span>
           <span {...stylex.props(styles.time)}>{clockTime(message.created_at)}</span>
         </header>
-        {message.body && (
-          <p {...stylex.props(styles.body)}>
-            <MessageText body={message.body} bros={bros} />
-          </p>
-        )}
+        {message.body && <BloomMarkdown body={message.body} bros={bros} />}
         {photo && (
           <button
             type="button"
@@ -98,13 +94,6 @@ const styles = stylex.create({
     fontSize: 10,
     letterSpacing: "0.08em",
     color: colors.faint,
-  },
-  body: {
-    fontFamily: fonts.display,
-    fontSize: 16,
-    lineHeight: 1.55,
-    whiteSpace: "pre-wrap",
-    overflowWrap: "anywhere",
   },
   photoButton: {
     alignSelf: "flex-start",
