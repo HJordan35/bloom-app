@@ -31,6 +31,12 @@ declare const EdgeRuntime: { waitUntil(promise: Promise<unknown>): void };
 const MODEL = "gemini-3.8-flash";
 const THINKING_LEVEL = "medium";
 const MAX_TURNS = 10;
+// Supabase stops a Free-plan worker at 150s of wall clock, mid-run and with no chance to record
+// why, which left runs stuck at 'running' and the month unpublished (Nov 2026). So each run keeps
+// to a budget: past WRAP_UP_MS the agent may only hand in, and a turn still going at DEADLINE_MS
+// is cut off so the run is saved as failed while there's still time to save it.
+const WRAP_UP_MS = 95_000;
+const DEADLINE_MS = 140_000;
 const SECRET = Deno.env.get("INSIGHTS_SECRET");
 
 const supabase = createClient(
@@ -150,6 +156,7 @@ async function publish(month: string) {
 
 /** Record a bro's run, let the agent work, then save its insights (or the failure). */
 async function run(broId: string, month: string) {
+  const startedAt = Date.now();
   const { data: row, error } = await supabase
     .from("insight_runs")
     .insert({
@@ -163,7 +170,7 @@ async function run(broId: string, month: string) {
   if (error) throw error;
 
   try {
-    const { result: insights, usage, trace } = await agent(await broJob(broId, month));
+    const { result: insights, usage, trace } = await agent(await broJob(broId, month), startedAt);
     const saved = await supabase.from("insights").insert(
       insights.map((insight, i) => ({
         run_id: row.id,
@@ -189,6 +196,7 @@ async function run(broId: string, month: string) {
 
 /** Record a new coffee's run; the row holds its one insight once the agent hands it in. */
 async function runRoast(roastId: string, month: string) {
+  const startedAt = Date.now();
   const { data: row, error } = await supabase
     .from("roast_insights")
     .insert({
@@ -203,7 +211,10 @@ async function runRoast(roastId: string, month: string) {
 
   const finished_at = () => new Date().toISOString();
   try {
-    const { result: insight, usage, trace } = await agent(await roastJob(roastId, month));
+    const { result: insight, usage, trace } = await agent(
+      await roastJob(roastId, month),
+      startedAt,
+    );
     const saved = await supabase
       .from("roast_insights")
       .update({ status: "succeeded", ...insight, usage, trace, finished_at: finished_at() })
@@ -239,9 +250,13 @@ type FunctionResult = {
   is_error?: boolean;
 };
 
-/** The agent loop: snapshot in, tools until it hands in a valid submission. */
-async function agent<T>(job: Job<T>) {
+/**
+ * The agent loop: snapshot in, tools until it hands in a valid submission. `startedAt` is when the
+ * worker began this run, so the time budget counts the snapshot and the run row too.
+ */
+async function agent<T>(job: Job<T>, startedAt = Date.now()) {
   const started = Date.now();
+  const deadline = startedAt + DEADLINE_MS;
   const usage = {
     input_tokens: 0,
     output_tokens: 0,
@@ -259,7 +274,16 @@ async function agent<T>(job: Job<T>) {
   let input: string | FunctionResult[] = job.snapshot;
 
   for (let turn = 1; turn <= MAX_TURNS; turn++) {
-    const interaction = await interact(job, input, previous);
+    const elapsed = Date.now() - startedAt;
+    if (elapsed >= DEADLINE_MS) throw outOfTime();
+    // Out of research time: only the submit tool is offered, with a note to hand in now
+    const wrapUp = elapsed >= WRAP_UP_MS;
+    if (wrapUp) {
+      if (!trace.some((t) => t.tool === "time_up")) trace.push({ tool: "time_up", input: elapsed });
+      input = timeUp(job, input);
+    }
+
+    const interaction = await interact(job, input, previous, deadline, wrapUp);
     previous = interaction.id;
     usage.turns = turn;
     usage.input_tokens += interaction.usage?.total_input_tokens ?? 0;
@@ -318,25 +342,54 @@ async function agent<T>(job: Job<T>) {
   throw new Error(`No valid submission after ${MAX_TURNS} turns`);
 }
 
-/** One Gemini Interactions API call. The job's system prompt and tools are sent every turn. */
-async function interact(job: Job<unknown>, input: string | FunctionResult[], previous?: string) {
-  const res = await fetch("https://generativelanguage.googleapis.com/v1beta/interactions", {
-    method: "POST",
-    headers: {
-      "x-goog-api-key": Deno.env.get("GEMINI_API_KEY") ?? "",
-      "Content-Type": "application/json",
-    },
-    body: JSON.stringify({
-      model: MODEL,
-      system_instruction: job.system,
-      tools: job.tools,
-      input,
-      previous_interaction_id: previous,
-      generation_config: { thinking_level: THINKING_LEVEL },
-    }),
-  });
-  if (!res.ok) throw new Error(`Gemini ${res.status}: ${await res.text()}`);
-  return (await res.json()) as Interaction;
+/** Tells the agent to hand in now: as the turn's message, or added to each tool result. */
+function timeUp(job: Job<unknown>, input: string | FunctionResult[]): string | FunctionResult[] {
+  const note = `Time's up: hand in now with ${job.submit}, using what you have.`;
+  if (typeof input === "string") return note;
+  return input.map((r) => (r.result.endsWith(note) ? r : { ...r, result: `${r.result}\n\n${note}` }));
+}
+
+function outOfTime() {
+  return new Error(`Out of time: no valid submission within ${DEADLINE_MS / 1000}s`);
+}
+
+/**
+ * One Gemini Interactions API call. The job's system prompt and tools are sent every turn, or
+ * only its submit tool when wrapping up. The call is cut off at the run's deadline.
+ */
+async function interact(
+  job: Job<unknown>,
+  input: string | FunctionResult[],
+  previous: string | undefined,
+  deadline: number,
+  onlySubmit: boolean,
+) {
+  const tools = onlySubmit
+    ? job.tools.filter((tool) => (tool as { name?: string }).name === job.submit)
+    : job.tools;
+  try {
+    const res = await fetch("https://generativelanguage.googleapis.com/v1beta/interactions", {
+      method: "POST",
+      headers: {
+        "x-goog-api-key": Deno.env.get("GEMINI_API_KEY") ?? "",
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        model: MODEL,
+        system_instruction: job.system,
+        tools,
+        input,
+        previous_interaction_id: previous,
+        generation_config: { thinking_level: THINKING_LEVEL },
+      }),
+      signal: AbortSignal.timeout(Math.max(deadline - Date.now(), 0)),
+    });
+    if (!res.ok) throw new Error(`Gemini ${res.status}: ${await res.text()}`);
+    return (await res.json()) as Interaction;
+  } catch (e) {
+    if (e instanceof DOMException && e.name === "TimeoutError") throw outOfTime();
+    throw e;
+  }
 }
 
 function json(body: unknown, status = 200) {
